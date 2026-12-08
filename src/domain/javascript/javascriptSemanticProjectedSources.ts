@@ -37,6 +37,10 @@ export const semanticNormalizeCapturedSelections = (
 ): readonly SemanticCapturedSelection[] | undefined => {
   // Most sources carry no capture; skip the map and sort that would return none.
   if (selections === undefined || selections.length === 0) return undefined;
+  // Walks re-normalize inherited selections at every step; an already
+  // normalized list is its own result, so keep it instead of copying it.
+  if (capturedSelectionsAreNormalized(selections, pathLength))
+    return selections;
   const byDepth = new Map<number, SemanticCapturedSelection>();
   for (const capture of selections ?? [])
     if (
@@ -50,18 +54,49 @@ export const semanticNormalizeCapturedSelections = (
   return normalized.length ? normalized : undefined;
 };
 
+/** Strictly increasing positive depths within the path, one capture each. */
+const capturedSelectionsAreNormalized = (
+  selections: readonly SemanticCapturedSelection[],
+  pathLength: number | undefined,
+): boolean => {
+  let previousDepth = 0;
+  for (const capture of selections) {
+    if (capture.depth <= previousDepth) return false;
+    if (pathLength !== undefined && capture.depth > pathLength) return false;
+    previousDepth = capture.depth;
+  }
+  return true;
+};
+
+// Capture lists are immutable once built, and a walk shifts the same inherited
+// list by the same delta at every source it expands, so one result serves
+// every repeated shift.
+const shiftedCapturedSelections = new WeakMap<
+  readonly SemanticCapturedSelection[],
+  Map<number, readonly SemanticCapturedSelection[] | undefined>
+>();
+
 /** Keep capture boundaries aligned as a selected prefix is added or consumed. */
 export const semanticShiftCapturedSelections = (
   selections: readonly SemanticCapturedSelection[] | undefined,
   delta: number,
 ): readonly SemanticCapturedSelection[] | undefined => {
   if (selections === undefined || selections.length === 0) return undefined;
-  const shifted = selections.flatMap((selection) =>
-    selection.depth + delta > 0
-      ? [{ ...selection, depth: selection.depth + delta }]
-      : [],
+  if (delta === 0) return semanticNormalizeCapturedSelections(selections);
+  let byDelta = shiftedCapturedSelections.get(selections);
+  if (byDelta === undefined) {
+    byDelta = new Map();
+    shiftedCapturedSelections.set(selections, byDelta);
+  } else if (byDelta.has(delta)) return byDelta.get(delta);
+  const shifted = semanticNormalizeCapturedSelections(
+    selections.flatMap((selection) =>
+      selection.depth + delta > 0
+        ? [{ ...selection, depth: selection.depth + delta }]
+        : [],
+    ),
   );
-  return semanticNormalizeCapturedSelections(shifted);
+  byDelta.set(delta, shifted);
+  return shifted;
 };
 
 /** Record an object/array property selected when a shallow copy was made. */
